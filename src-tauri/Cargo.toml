@@ -1,0 +1,26 @@
+[package]
+name = "interop-tool-app-rs"
+version = "1.0.0"
+description = "32비트 IL2CPP 게임의 MelonLoader 어셈블리 생성 오버플로 탐지 · 패치 도구"
+authors = ["화영왕"]
+edition = "2021"
+
+[lib]
+name = "interop_tool_app_rs_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+rayon = "1.10"
+
+[target.'cfg(windows)'.dependencies]
+winreg = "0.55"
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
