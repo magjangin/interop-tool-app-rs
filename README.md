@@ -2,7 +2,7 @@
 
 # Interop Tool App RS (`interop-tool-app-rs`)
 
-**32비트(x86) IL2CPP 게임**에서 MelonLoader가 어셈블리를 만들다 멈추는 문제를 찾아 고치는 오프라인 데스크톱 도구입니다. `.NET / Avalonia`로 만든 `interop-tool-app`을 **Tauri v2 + Rust + React**로 옮긴 판이며, 고치는 결과와 백업 파일이 서로 같습니다.
+**32비트(x86) IL2CPP 게임**에서 MelonLoader가 어셈블리를 만들다 멈추는 문제를 찾아 고치는 오프라인 데스크톱 도구입니다. `.NET / Avalonia`로 만든 [`interop-tool-app`](https://github.com/magjangin/interop-tool-app)을 **Tauri v2 + Rust + React**로 옮긴 판이며, 고치는 결과와 백업 파일이 서로 같습니다.
 
 `MelonLoader\Latest.log`에 이런 오류가 있으면 이 도구가 고치는 문제입니다.
 

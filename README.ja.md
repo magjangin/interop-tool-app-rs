@@ -4,7 +4,7 @@
 
 # Interop Tool App RS (`interop-tool-app-rs`)
 
-**32ビット（x86）IL2CPP ゲーム**で、MelonLoader がアセンブリの生成中に止まる問題を見つけて直す、オフラインのデスクトップツールです。`.NET / Avalonia` 版の `interop-tool-app` を **Tauri v2 + Rust + React** に移植したもので、パッチ結果とバックアップは両方で同じです。
+**32ビット（x86）IL2CPP ゲーム**で、MelonLoader がアセンブリの生成中に止まる問題を見つけて直す、オフラインのデスクトップツールです。`.NET / Avalonia` 版の [`interop-tool-app`](https://github.com/magjangin/interop-tool-app) を **Tauri v2 + Rust + React** に移植したもので、パッチ結果とバックアップは両方で同じです。
 
 `MelonLoader\Latest.log` に次のエラーがあれば、このツールで直せる問題です。
 

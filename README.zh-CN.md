@@ -4,7 +4,7 @@
 
 # Interop Tool App RS (`interop-tool-app-rs`)
 
-一款离线桌面工具，用于查找并修复 MelonLoader 在 **32 位（x86）IL2CPP 游戏**中生成程序集时中断的问题。它是 `.NET / Avalonia` 版 `interop-tool-app` 的 **Tauri v2 + Rust + React** 移植版，两者生成的补丁文件和备份完全相同。
+一款离线桌面工具，用于查找并修复 MelonLoader 在 **32 位（x86）IL2CPP 游戏**中生成程序集时中断的问题。它是 `.NET / Avalonia` 版 [`interop-tool-app`](https://github.com/magjangin/interop-tool-app) 的 **Tauri v2 + Rust + React** 移植版，两者生成的补丁文件和备份完全相同。
 
 如果 `MelonLoader\Latest.log` 中有以下错误，就是本工具要修复的问题。
 

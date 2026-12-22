@@ -4,7 +4,7 @@
 
 # Interop Tool App RS (`interop-tool-app-rs`)
 
-An offline desktop tool that finds and fixes **32-bit (x86) IL2CPP games** where MelonLoader fails while generating its assemblies. It is a **Tauri v2 + Rust + React** port of the `.NET / Avalonia` `interop-tool-app`; both produce the same patched file and the same backup.
+An offline desktop tool that finds and fixes **32-bit (x86) IL2CPP games** where MelonLoader fails while generating its assemblies. It is a **Tauri v2 + Rust + React** port of the `.NET / Avalonia` [`interop-tool-app`](https://github.com/magjangin/interop-tool-app); both produce the same patched file and the same backup.
 
 If `MelonLoader\Latest.log` contains the error below, this is the problem the tool fixes.
 
