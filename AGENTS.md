@@ -49,6 +49,8 @@ npx tauri build --no-bundle
 - 실제 라이브러리 대조: `cargo test --manifest-path src-tauri/Cargo.toml real_library -- --ignored --nocapture`
 - 패치 대상 경로: `<게임>\MelonLoader\net*\Il2CppInterop.Common.dll`
 
+> **쓰는 실행 파일은 `publish\interop-tool-app-rs.exe`에 둔다(Git 제외, 2026-12-26):** `src-tauri\target`은 디스크를 정리할 때 통째로 지워져 EXE까지 두 번 사라졌다. 새로 빌드하면 `target\release`의 EXE를 `publish`로 복사한다.
+
 ## Git 원격
 
 - 원격은 `origin`(GitHub 공개 레포, `main`의 기본 푸시 대상)과 `local`(`H:/local-repos/interop-tool-app-rs.git` 백업)이다. 커밋한 뒤 둘 다 푸시한다: `git push` 와 `git push local main`.
