@@ -3,12 +3,18 @@
 //! 그 호출(5바이트)을 검사 없는 `conv.i` + `nop` 4개로 제자리 치환한다. 64비트 동작은 같다.
 //! 결과와 백업 이름은 .NET판(interop-tool-app)과 같아야 한다.
 
-use std::fs;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde::Serialize;
 
 use crate::cli_metadata::{u32_at, Metadata};
+
+/// 정상 `Il2CppInterop.Common.dll`은 수백 KB 수준이므로 과도한 할당(OOM)을 막기 위해 상한을 둔다.
+pub(crate) const MAX_DLL_SIZE: u64 = 64 * 1024 * 1024;
+static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
 const TARGET_NAMESPACE: &str = "Il2CppInterop.Common.XrefScans";
 const TARGET_TYPE: &str = "XrefScanUtilFinder";
@@ -60,7 +66,7 @@ pub fn patch(image: &[u8]) -> Result<Vec<u8>, String> {
 }
 
 pub fn apply(dll: &Path) -> Result<String, String> {
-    let original = read(dll)?;
+    let original = read_limited(dll)?;
     match analyze(&original)? {
         // 다시 백업하면 패치된 파일이 원본 백업을 덮어쓴다.
         DllState::Patched => return Ok("이미 패치되어 있어 바꾸지 않았습니다.".into()),
@@ -84,8 +90,8 @@ pub fn rollback(dll: &Path) -> Result<String, String> {
     if !backup.is_file() {
         return Err("원본 백업이 없습니다.".into());
     }
-    let original = read(&backup)?;
-    if patch(&original)? != read(dll)? {
+    let original = read_limited(&backup)?;
+    if patch(&original)? != read_limited(dll)? {
         return Err("백업이 지금 DLL과 다른 버전이라 되돌리지 않았습니다.".into());
     }
     write_atomically(dll, &original)?;
@@ -139,27 +145,58 @@ fn instruction_length(code: &[u8]) -> Result<usize, String> {
     if length > code.len() { Err(unknown()) } else { Ok(length) }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, String> {
-    fs::read(path).map_err(|e| format!("읽지 못했습니다: {e}"))
+pub(crate) fn read_limited(path: &Path) -> Result<Vec<u8>, String> {
+    let file = File::open(path).map_err(|e| format!("읽지 못했습니다: {e}"))?;
+    if file.metadata().map_err(|e| format!("읽지 못했습니다: {e}"))?.len() > MAX_DLL_SIZE {
+        return Err("파일이 비정상적으로 큽니다.".into());
+    }
+    let mut bytes = Vec::new();
+    file.take(MAX_DLL_SIZE + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("읽지 못했습니다: {e}"))?;
+    if bytes.len() as u64 > MAX_DLL_SIZE {
+        return Err("파일이 비정상적으로 큽니다.".into());
+    }
+    Ok(bytes)
 }
 
-/// 같은 폴더의 임시 파일에 다 쓴 뒤 바꿔치기해, 도중에 끊겨도 반쪽짜리 DLL이 남지 않게 한다.
+/// 같은 폴더의 고유한 임시 파일에 다 쓰고 디스크에 반영한 뒤 바꿔치기해, 도중에 끊겨도 반쪽짜리 DLL이 남지 않게 한다.
 fn write_atomically(path: &Path, content: &[u8]) -> Result<(), String> {
+    let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
     let mut temp = path.as_os_str().to_owned();
-    temp.push(".tmp");
+    temp.push(format!(".{}.{seq}.tmp", std::process::id()));
     let temp = PathBuf::from(temp);
 
-    let result = fs::write(&temp, content).and_then(|()| {
-        if let Ok(metadata) = fs::metadata(path) {
-            let mut permissions = metadata.permissions();
-            #[allow(clippy::permissions_set_readonly_false)] // Windows 전용이라 읽기 전용 속성만 지운다
-            permissions.set_readonly(false);
-            fs::set_permissions(path, permissions)?;
-        }
-        fs::rename(&temp, path)
-    });
+    let mut cleared_readonly = false;
+    let result = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&temp)
+        .and_then(|mut file| {
+            file.write_all(content)?;
+            file.sync_all()
+        })
+        .and_then(|()| {
+            if let Ok(metadata) = fs::metadata(path) {
+                let mut permissions = metadata.permissions();
+                if permissions.readonly() {
+                    #[allow(clippy::permissions_set_readonly_false)] // Windows 전용이라 읽기 전용 속성만 지운다
+                    permissions.set_readonly(false);
+                    fs::set_permissions(path, permissions)?;
+                    cleared_readonly = true;
+                }
+            }
+            fs::rename(&temp, path)
+        });
     if result.is_err() {
         let _ = fs::remove_file(&temp);
+        if cleared_readonly {
+            if let Ok(metadata) = fs::metadata(path) {
+                let mut permissions = metadata.permissions();
+                permissions.set_readonly(true);
+                let _ = fs::set_permissions(path, permissions);
+            }
+        }
     }
     result.map_err(|e| format!("바꾸지 못했습니다(게임을 끄고 다시 시도): {e}"))
 }
@@ -271,7 +308,26 @@ pub(crate) mod tests {
         assert!(apply(&path).is_err());
         drop(held);
         assert_eq!(fs::read(&path).unwrap(), SAMPLE);
-        assert!(!dir.path().join("a.dll.tmp").exists());
+        assert!(fs::read_dir(dir.path())
+            .unwrap()
+            .all(|e| !e.unwrap().file_name().to_string_lossy().ends_with(".tmp")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn failed_replace_restores_readonly_flag() {
+        use std::os::windows::fs::OpenOptionsExt;
+        const FILE_SHARE_READ: u32 = 1;
+        let (_dir, path) = dll(SAMPLE);
+        let mut permissions = fs::metadata(&path).unwrap().permissions();
+        permissions.set_readonly(true);
+        fs::set_permissions(&path, permissions).unwrap();
+        let held = fs::OpenOptions::new().read(true).share_mode(FILE_SHARE_READ).open(&path).unwrap();
+
+        assert!(apply(&path).is_err());
+        drop(held);
+        assert!(fs::metadata(&path).unwrap().permissions().readonly());
+        assert_eq!(fs::read(&path).unwrap(), SAMPLE);
     }
 
     #[test]

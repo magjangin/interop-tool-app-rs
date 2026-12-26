@@ -57,20 +57,28 @@ async fn rollback_game(game_dir: String) -> Result<ModifyOutcome, String> {
 
 #[tauri::command]
 fn open_folder(game_dir: String) -> Result<(), String> {
-    start("explorer.exe", Path::new(&game_dir))
+    start("explorer.exe", Path::new(&game_dir), true)
 }
 
 // .log는 연결된 프로그램이 없는 PC가 있어 메모장으로 연다.
 #[tauri::command]
 fn open_log(game_dir: String) -> Result<(), String> {
-    start("notepad.exe", &scanner::log_path(Path::new(&game_dir)))
+    let dir = Path::new(&game_dir);
+    if scanner::has_reserved_windows_name(dir) {
+        return Err("허용되지 않는 Windows 예약 장치명이 포함된 경로입니다.".into());
+    }
+    start("notepad.exe", &scanner::log_path(dir), false)
 }
 
 fn modify(game_dir: String, action: fn(&Path) -> Result<String, String>) -> ModifyOutcome {
     let dir = PathBuf::from(&game_dir);
-    let result = scanner::find_interop_dll(&dir)
-        .ok_or_else(|| "Il2CppInterop.Common.dll을 찾지 못했습니다.".to_owned())
-        .and_then(|dll| action(&dll));
+    let result = if scanner::has_reserved_windows_name(&dir) {
+        Err("허용되지 않는 Windows 예약 장치명이 포함된 경로입니다.".to_owned())
+    } else {
+        scanner::find_interop_dll(&dir)
+            .ok_or_else(|| "Il2CppInterop.Common.dll을 찾지 못했습니다.".to_owned())
+            .and_then(|dll| action(&dll))
+    };
     ModifyOutcome {
         game_dir,
         success: result.is_ok(),
@@ -79,10 +87,15 @@ fn modify(game_dir: String, action: fn(&Path) -> Result<String, String>) -> Modi
     }
 }
 
-fn start(program: &str, target: &Path) -> Result<(), String> {
-    if !target.exists() {
+fn start(program: &str, target: &Path, expect_dir: bool) -> Result<(), String> {
+    if scanner::has_reserved_windows_name(target) {
+        return Err("허용되지 않는 Windows 예약 장치명이 포함된 경로입니다.".into());
+    }
+    let valid = if expect_dir { target.is_dir() } else { target.is_file() };
+    if !valid {
         return Err(format!("경로가 없습니다: {}", target.display()));
     }
+    let target = std::path::absolute(target).map_err(|e| format!("경로를 확인하지 못했습니다: {e}"))?;
     Command::new(program).arg(target).spawn().map(drop).map_err(|e| format!("열지 못했습니다: {e}"))
 }
 

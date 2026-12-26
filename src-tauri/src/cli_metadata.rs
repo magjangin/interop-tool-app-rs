@@ -43,15 +43,19 @@ impl<'a> Metadata<'a> {
         if slice(image, pe, 4)? != b"PE\0\0" {
             return Err("PE 파일이 아닙니다".into());
         }
-        let section_count = u16_at(image, pe + 6)? as usize;
-        let optional = pe + 24;
-        let optional_size = u16_at(image, pe + 20)? as usize;
+        let section_count = u16_at(image, add(pe, 6)?)? as usize;
+        let optional = add(pe, 24)?;
+        let optional_size = u16_at(image, add(pe, 20)?)? as usize;
         // CLI 헤더는 데이터 디렉터리 14번. PE32와 PE32+는 디렉터리 시작 위치가 다르다.
-        let directories = optional + if u16_at(image, optional)? == 0x20B { 112 } else { 96 };
+        let dir_offset = if u16_at(image, optional)? == 0x20B { 112 } else { 96 };
+        let directories = add(optional, dir_offset)?;
 
+        let sections_start = add(optional, optional_size)?;
+        let sections_bytes = section_count.checked_mul(40).ok_or("섹션 테이블이 너무 큽니다")?;
+        slice(image, sections_start, sections_bytes)?;
         let sections = (0..section_count)
             .map(|i| {
-                let s = optional + optional_size + i * 40;
+                let s = sections_start + i * 40;
                 Ok(Section {
                     virtual_address: u32_at(image, s + 12)? as usize,
                     raw_size: u32_at(image, s + 16)? as usize,
@@ -60,38 +64,47 @@ impl<'a> Metadata<'a> {
             })
             .collect::<Result<Vec<_>>>()?;
 
-        let cli = offset_in(&sections, u32_at(image, directories + 14 * 8)? as usize)?;
-        let root = offset_in(&sections, u32_at(image, cli + 8)? as usize)?;
+        let cli = offset_in(&sections, u32_at(image, add(directories, 14 * 8)?)? as usize)?;
+        let root = offset_in(&sections, u32_at(image, add(cli, 8)?)? as usize)?;
         if u32_at(image, root)? != 0x424A_5342 {
             return Err(".NET 메타데이터가 없습니다".into());
         }
 
-        let mut at = root + 16 + u32_at(image, root + 12)? as usize;
-        let stream_count = u16_at(image, at + 2)?;
-        at += 4;
+        let version_len = u32_at(image, add(root, 12)?)? as usize;
+        let mut at = add(add(root, 16)?, version_len)?;
+        let stream_count = u16_at(image, add(at, 2)?)?;
+        at = add(at, 4)?;
         let (mut tables_at, mut strings, mut blobs) = (None, 0..0, 0..0);
         for _ in 0..stream_count {
-            let start = root + u32_at(image, at)? as usize;
-            let range = start..start + u32_at(image, at + 4)? as usize;
-            let name = c_string(image, at + 8)?;
+            let offset = u32_at(image, at)? as usize;
+            let size = u32_at(image, add(at, 4)?)? as usize;
+            let start = add(root, offset)?;
+            let end = add(start, size)?;
+            if end > image.len() {
+                return Err("메타데이터 스트림이 파일 범위를 벗어났습니다".into());
+            }
+            let name = c_string(image, add(at, 8)?)?;
             match name {
                 b"#~" => tables_at = Some(start),
-                b"#Strings" => strings = range,
-                b"#Blob" => blobs = range,
+                b"#Strings" => strings = start..end,
+                b"#Blob" => blobs = start..end,
                 _ => {}
             }
-            at += 8 + (name.len() + 4) / 4 * 4; // 널을 포함해 4바이트로 맞춘다
+            // 널을 포함해 4바이트로 맞춘다.
+            let padded_name = add(name.len(), 4)? / 4 * 4;
+            at = add(add(at, 8)?, padded_name)?;
         }
 
         let header = tables_at.ok_or("메타데이터 테이블이 없습니다")?;
-        let heap_sizes = byte_at(image, header + 6)?;
-        let valid = u64::from(u32_at(image, header + 8)?) | u64::from(u32_at(image, header + 12)?) << 32;
+        let heap_sizes = byte_at(image, add(header, 6)?)?;
+        let valid =
+            u64::from(u32_at(image, add(header, 8)?)?) | u64::from(u32_at(image, add(header, 12)?)?) << 32;
         let mut rows = [0usize; 64];
-        let mut cursor = header + 24;
+        let mut cursor = add(header, 24)?;
         for (table, count) in rows.iter_mut().enumerate() {
             if valid >> table & 1 == 1 {
                 *count = u32_at(image, cursor)? as usize;
-                cursor += 4;
+                cursor = add(cursor, 4)?;
             }
         }
 
@@ -190,11 +203,16 @@ impl<'a> Metadata<'a> {
     fn code_range(&self, rva: usize) -> Result<Range<usize>> {
         let at = offset_in(&self.sections, rva)?;
         let first = byte_at(self.image, at)?;
-        let (start, size) = if first & 3 == 2 {
-            (at + 1, (first >> 2) as usize)
-        } else {
-            let header = (byte_at(self.image, at + 1)? >> 4) as usize * 4;
-            (at + header, u32_at(self.image, at + 4)? as usize)
+        let (start, size) = match first & 3 {
+            2 => (add(at, 1)?, (first >> 2) as usize),
+            3 => {
+                let header = (byte_at(self.image, add(at, 1)?)? >> 4) as usize * 4;
+                if header < 12 {
+                    return Err("잘못된 메서드 헤더입니다".into());
+                }
+                (add(at, header)?, u32_at(self.image, add(at, 4)?)? as usize)
+            }
+            _ => return Err("잘못된 메서드 헤더입니다".into()),
         };
         slice(self.image, start, size)?;
         Ok(start..start + size)
@@ -213,22 +231,34 @@ impl<'a> Metadata<'a> {
     }
 
     fn string(&self, at: usize) -> Result<&'a [u8]> {
-        c_string(self.image, self.strings.start + self.index_at(at, self.string_size)?)
+        let index = self.index_at(at, self.string_size)?;
+        let stream = self.image.get(self.strings.clone()).ok_or("파일이 잘렸거나 손상됐습니다")?;
+        c_string(stream, index)
     }
 
     fn blob(&self, at: usize) -> Result<&'a [u8]> {
-        let start = self.blobs.start + self.index_at(at, self.blob_size)?;
-        let first = byte_at(self.image, start)? as usize;
+        let index = self.index_at(at, self.blob_size)?;
+        let stream = self.image.get(self.blobs.clone()).ok_or("파일이 잘렸거나 손상됐습니다")?;
+        let first = byte_at(stream, index)? as usize;
         // 찾는 시그니처는 몇 바이트뿐이라 1바이트 길이만 읽는다. 더 긴 것은 같을 수 없다.
-        if first & 0x80 != 0 { Ok(&[]) } else { slice(self.image, start + 1, first) }
+        if first & 0x80 != 0 {
+            Ok(&[])
+        } else {
+            slice(stream, add(index, 1)?, first)
+        }
     }
+}
+
+fn add(a: usize, b: usize) -> Result<usize> {
+    a.checked_add(b).ok_or_else(|| "파일이 잘렸거나 손상됐습니다".into())
 }
 
 fn offset_in(sections: &[Section], rva: usize) -> Result<usize> {
     sections
         .iter()
         .find(|s| rva >= s.virtual_address && rva - s.virtual_address < s.raw_size)
-        .map(|s| s.raw_offset + rva - s.virtual_address)
+        .map(|s| add(s.raw_offset, rva - s.virtual_address))
+        .transpose()?
         .ok_or_else(|| format!("RVA 0x{rva:X}가 속한 섹션이 없습니다"))
 }
 
@@ -252,4 +282,28 @@ fn c_string(data: &[u8], at: usize) -> Result<&[u8]> {
     let rest = data.get(at..).ok_or("파일이 잘렸거나 손상됐습니다")?;
     let len = rest.iter().position(|&b| b == 0).ok_or("끝나지 않은 문자열입니다")?;
     Ok(&rest[..len])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::patcher::tests::SAMPLE;
+
+    #[test]
+    fn inflated_section_count_is_rejected_before_allocating() {
+        let mut image = SAMPLE.to_vec();
+        let pe = u32_at(&image, 0x3C).unwrap() as usize;
+        image[pe + 6..pe + 8].copy_from_slice(&u16::MAX.to_le_bytes());
+        assert!(Metadata::parse(&image).is_err());
+    }
+
+    #[test]
+    fn offset_in_rejects_overflowing_raw_offset() {
+        let sections = [Section {
+            virtual_address: 0x1000,
+            raw_size: 0x2000,
+            raw_offset: usize::MAX - 4,
+        }];
+        assert!(offset_in(&sections, 0x1010).is_err());
+    }
 }

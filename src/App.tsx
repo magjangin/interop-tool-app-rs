@@ -19,14 +19,40 @@ export default function App() {
   const [progress, setProgress] = useState<ScanProgress | null>(null);
   const [message, setMessage] = useState("검사할 준비가 됐습니다.");
 
+  const mountedRef = useRef(true);
+  const scanSeqRef = useRef(0);
+  const busyRef = useRef<"scan" | "modify" | null>(null);
+  const reportsRef = useRef<GameReport[]>([]);
+  reportsRef.current = reports;
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
+
+  const setBusyState = useCallback((next: "scan" | "modify" | null) => {
+    busyRef.current = next;
+    if (mountedRef.current) setBusy(next);
+  }, []);
+
   const scan = useCallback(async (target: string) => {
-    setBusy("scan");
+    if (busyRef.current !== null) return;
+    const seq = scanSeqRef.current + 1;
+    scanSeqRef.current = seq;
+    setBusyState("scan");
     setProgress(null);
     setMessage("게임을 검사하는 중...");
     try {
       const onProgress = new Channel<ScanProgress>();
-      onProgress.onmessage = setProgress;
+      onProgress.onmessage = (next) => {
+        if (mountedRef.current && scanSeqRef.current === seq) {
+          setProgress(next);
+        }
+      };
       const result = await invoke<ScanResult | null>("scan", { path: target, onProgress });
+      if (!mountedRef.current || scanSeqRef.current !== seq) return;
       if (!result) {
         setMessage("검사를 취소했습니다.");
       } else if (result.folderCount === 0) {
@@ -36,11 +62,15 @@ export default function App() {
         setMessage(`검사 완료 — 폴더 ${result.folderCount}개`);
       }
     } catch (error) {
-      setMessage(`검사 실패: ${messageOf(error)}`);
+      if (mountedRef.current && scanSeqRef.current === seq) {
+        setMessage(`검사 실패: ${messageOf(error)}`);
+      }
     } finally {
-      setBusy(null);
+      if (scanSeqRef.current === seq) {
+        setBusyState(null);
+      }
     }
-  }, []);
+  }, [setBusyState]);
 
   // StrictMode가 개발 중에 효과를 두 번 실행해도 첫 검사는 한 번만 한다.
   const started = useRef(false);
@@ -51,21 +81,28 @@ export default function App() {
   }, [scan]);
 
   const browse = async () => {
-    const folder = await open({ directory: true, title: "게임 폴더 또는 Steam 라이브러리 폴더 선택" });
-    if (!folder) return;
-    setPath(folder);
-    await scan(folder);
+    if (busyRef.current !== null) return;
+    try {
+      const folder = await open({ directory: true, title: "게임 폴더 또는 Steam 라이브러리 폴더 선택" });
+      if (!folder || !mountedRef.current || busyRef.current !== null) return;
+      setPath(folder);
+      await scan(folder);
+    } catch (error) {
+      if (mountedRef.current) setMessage(`폴더 선택 실패: ${messageOf(error)}`);
+    }
   };
 
   const modify = async (request: () => Promise<ModifyOutcome[]>) => {
-    setBusy("modify");
+    if (busyRef.current !== null) return;
+    setBusyState("modify");
     try {
       const outcomes = await request();
+      if (!mountedRef.current) return;
       const updated = new Map(outcomes.map((o) => [o.gameDir, o.report]));
       setReports((previous) => previous.map((game) => updated.get(game.gameDir) ?? game));
 
       const describe = (o: ModifyOutcome) =>
-        `${reports.find((game) => game.gameDir === o.gameDir)?.name ?? o.gameDir}: ${o.message}`;
+        `${o.report?.name ?? reportsRef.current.find((game) => game.gameDir === o.gameDir)?.name ?? o.gameDir}: ${o.message}`;
       const failures = outcomes.filter((o) => !o.success);
       if (outcomes.length === 1) setMessage(describe(outcomes[0]));
       else if (failures.length === 0) setMessage(`${outcomes.length}개 게임을 모두 패치했습니다.`);
@@ -74,9 +111,9 @@ export default function App() {
           `성공 ${outcomes.length - failures.length}개, 실패 ${failures.length}개 — ${failures.map(describe).join(" / ")}`
         );
     } catch (error) {
-      setMessage(`작업 실패: ${messageOf(error)}`);
+      if (mountedRef.current) setMessage(`작업 실패: ${messageOf(error)}`);
     } finally {
-      setBusy(null);
+      setBusyState(null);
     }
   };
 
@@ -121,7 +158,11 @@ export default function App() {
           <RefreshCw size={14} />
           검사
         </button>
-        <button type="button" onClick={() => void invoke("cancel_scan")} disabled={busy !== "scan"}>
+        <button
+          type="button"
+          onClick={() => void invoke("cancel_scan").catch((error) => setMessage(messageOf(error)))}
+          disabled={busy !== "scan"}
+        >
           <X size={14} />
           취소
         </button>

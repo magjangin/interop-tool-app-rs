@@ -1,6 +1,6 @@
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
-use std::path::{absolute, Path, PathBuf};
+use std::path::{absolute, Component, Path, PathBuf, Prefix};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rayon::prelude::*;
@@ -12,6 +12,26 @@ use crate::version_info::product_version;
 const INTEROP_DLL: &str = "Il2CppInterop.Common.dll";
 const MACHINE_I386: u16 = 0x14C;
 const PROGRESS_STEP: usize = 20;
+const MAX_LOG_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_LOG_LINE_BYTES: u64 = 128 * 1024;
+
+/// Windows 예약 장치명(`CON`, `PRN`, `AUX`, `NUL`, `CONIN$`, `CONOUT$`, `COM1..9`, `LPT1..9`) 및 `\\.\` 장치 경로를 걸러낸다.
+pub fn has_reserved_windows_name(path: &Path) -> bool {
+    path.components().any(|component| match component {
+        Component::Prefix(prefix) => matches!(prefix.kind(), Prefix::DeviceNS(_)),
+        Component::Normal(segment) => {
+            let name = segment.to_string_lossy();
+            let base = name.split('.').next().unwrap_or("").trim_end_matches(' ');
+            let upper = base.to_ascii_uppercase();
+            matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$")
+                || matches!(
+                    upper.as_bytes(),
+                    [b'C', b'O', b'M', b'1'..=b'9'] | [b'L', b'P', b'T', b'1'..=b'9']
+                )
+        }
+        _ => false,
+    })
+}
 
 pub fn log_path(game_dir: &Path) -> PathBuf {
     game_dir.join("MelonLoader").join("Latest.log")
@@ -19,6 +39,9 @@ pub fn log_path(game_dir: &Path) -> PathBuf {
 
 /// IL2CPP 게임이 아니면 `None`.
 pub fn scan_game(game_dir: &Path) -> Result<Option<GameReport>, String> {
+    if has_reserved_windows_name(game_dir) {
+        return Err("허용되지 않는 Windows 예약 장치명이 포함된 경로입니다.".into());
+    }
     let game_dir = normalize(game_dir).map_err(text)?;
     let game_assembly = game_dir.join("GameAssembly.dll");
     if !game_assembly.is_file() {
@@ -53,7 +76,7 @@ pub fn scan_game(game_dir: &Path) -> Result<Option<GameReport>, String> {
         return Ok(Some(report));
     }
 
-    let state = patcher::analyze(&fs::read(&dll).map_err(text)?)?;
+    let state = patcher::analyze(&patcher::read_limited(&dll)?)?;
     let has_assemblies = game_dir.join(r"MelonLoader\Il2CppAssemblies\Assembly-CSharp.dll").is_file();
     report.status = status_of(state, read_generation_log(&log).map_err(text)?, is_newer(&log, &dll), has_assemblies);
     report.can_patch = state == DllState::Vulnerable;
@@ -117,7 +140,14 @@ pub fn resolve_game_dirs(input: &str) -> io::Result<Vec<PathBuf>> {
         return Ok(dirs);
     }
 
-    let root = normalize(Path::new(input))?;
+    let input_path = Path::new(input);
+    if has_reserved_windows_name(input_path) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "허용되지 않는 Windows 예약 장치명이 포함된 경로입니다.",
+        ));
+    }
+    let root = normalize(input_path)?;
     if !root.is_dir() {
         return Ok(Vec::new());
     }
@@ -143,7 +173,14 @@ pub fn read_generation_log(path: &Path) -> io::Result<GenerationLog> {
 
     let (mut failed, mut overflow) = (false, false);
     let mut bytes = Vec::new();
-    while reader.read_until(b'\n', &mut bytes)? > 0 {
+    let mut total_read = 0u64;
+    while total_read < MAX_LOG_BYTES {
+        bytes.clear();
+        let read = reader.by_ref().take(MAX_LOG_LINE_BYTES).read_until(b'\n', &mut bytes)?;
+        if read == 0 {
+            break;
+        }
+        total_read = total_read.saturating_add(read as u64);
         let line = String::from_utf8_lossy(&bytes);
         if line.contains("Assembly Generation Successful!") || line.contains("No Generation Needed") {
             return Ok(GenerationLog::Success);
@@ -157,7 +194,6 @@ pub fn read_generation_log(path: &Path) -> io::Result<GenerationLog> {
         } else if line.contains("Loading Mods...") {
             break; // 생성 단계가 끝났다
         }
-        bytes.clear();
     }
     Ok(if failed { GenerationLog::OtherError } else { GenerationLog::None })
 }
@@ -182,12 +218,14 @@ fn read_machine(path: &Path) -> io::Result<Option<u16>> {
     let mut read = || -> io::Result<Option<u16>> {
         let mut dos = [0u8; 0x40];
         file.read_exact(&mut dos)?;
+        if !dos.starts_with(b"MZ") {
+            return Ok(None);
+        }
         let pe = u32::from_le_bytes([dos[0x3C], dos[0x3D], dos[0x3E], dos[0x3F]]);
         let mut coff = [0u8; 6];
         file.seek(SeekFrom::Start(pe.into()))?;
         file.read_exact(&mut coff)?;
-        let valid = dos.starts_with(b"MZ") && coff.starts_with(b"PE\0\0");
-        Ok(valid.then(|| u16::from_le_bytes([coff[4], coff[5]])))
+        Ok(coff.starts_with(b"PE\0\0").then(|| u16::from_le_bytes([coff[4], coff[5]])))
     };
     match read() {
         Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => Ok(None),
@@ -203,9 +241,9 @@ fn is_newer(path: &Path, than: &Path) -> bool {
 fn subdirectories(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let mut dirs = Vec::new();
     for entry in fs::read_dir(dir)? {
-        let entry = entry?;
+        let Ok(entry) = entry else { continue };
         // 다른 드라이브로 옮긴 게임은 정션일 수 있어 링크도 따라가 본다.
-        if entry.file_type()?.is_dir() || entry.path().is_dir() {
+        if entry.file_type().is_ok_and(|t| t.is_dir()) || entry.path().is_dir() {
             dirs.push(entry.path());
         }
     }
@@ -394,6 +432,26 @@ System.IO.IOException: disk full
     fn library_folders_are_read_with_escaped_paths() {
         let vdf = r#""libraryfolders" { "0" { "path"		"C:\\Program Files (x86)\\Steam" "label" "" } "1" { "path"		"H:\\steam" } }"#;
         assert_eq!(parse_library_folders(vdf), [r"C:\Program Files (x86)\Steam", r"H:\steam"].map(PathBuf::from));
+    }
+
+    #[test]
+    fn reserved_windows_device_names_are_rejected() {
+        for bad in ["CON", "nul.txt", r"C:\Games\COM1", r"C:\Games\LPT9 ", r"C:\Games\CONIN$", r"\\.\CON"] {
+            assert!(has_reserved_windows_name(Path::new(bad)), "expected reserved: {bad}");
+        }
+        assert!(resolve_game_dirs("NUL").is_err());
+        for ok in [r"C:\Games\Control", r"C:\Games\COM10", r"C:\Games\MY_NUL", r"C:\Steam\steamapps\common\Game"] {
+            assert!(!has_reserved_windows_name(Path::new(ok)), "expected allowed: {ok}");
+        }
+    }
+
+    #[test]
+    fn oversized_newline_free_log_line_does_not_oom() {
+        let library = Library::new();
+        let mut content = vec![b'A'; (MAX_LOG_LINE_BYTES as usize) * 2 + 128];
+        content.extend_from_slice(OVERFLOW_LOG.as_bytes());
+        let log = library.write("Latest.log", content);
+        assert_eq!(read_generation_log(&log).unwrap(), GenerationLog::Overflow);
     }
 
     /// 실제 라이브러리 검사 결과를 .NET판과 대조할 때 쓴다: `cargo test real_library -- --ignored --nocapture`
