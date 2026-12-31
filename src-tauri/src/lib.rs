@@ -55,13 +55,13 @@ async fn rollback_game(game_dir: String) -> Result<ModifyOutcome, String> {
     run_blocking(move || modify(game_dir, patcher::rollback)).await
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 fn open_folder(game_dir: String) -> Result<(), String> {
     start("explorer.exe", Path::new(&game_dir), true)
 }
 
 // .log는 연결된 프로그램이 없는 PC가 있어 메모장으로 연다.
-#[tauri::command]
+#[tauri::command(async)]
 fn open_log(game_dir: String) -> Result<(), String> {
     let dir = Path::new(&game_dir);
     if scanner::has_reserved_windows_name(dir) {

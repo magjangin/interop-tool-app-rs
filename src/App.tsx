@@ -1,18 +1,46 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { memo, useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from "react";
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
-import { FileText, FolderOpen, FolderSearch, RefreshCw, Undo2, Wrench, X } from "lucide-react";
+import { FileText, FolderOpen, FolderSearch, RefreshCw, Search, Undo2, Wrench, X } from "lucide-react";
 import { STATUS } from "./status";
 import type { GameReport, ModifyOutcome, ScanProgress, ScanResult } from "./types";
 
 const messageOf = (error: unknown) => (error instanceof Error ? error.message : String(error));
 
+const normalizeSearch = (value: string) => value.normalize("NFC").toLowerCase();
+
 const loaderText = (game: GameReport) =>
   game.hasLoader ? `ML ${game.loaderVersion ?? "?"} · Interop ${game.interopVersion ?? "?"}` : "MelonLoader 없음";
+
+interface GameRowProps {
+  game: GameReport;
+  selected: boolean;
+  onSelect: (gameDir: string) => void;
+}
+
+const GameRow = memo(function GameRow({ game, selected, onSelect }: GameRowProps) {
+  const statusInfo = STATUS[game.status];
+  return (
+    <button
+      type="button"
+      role="option"
+      className="game"
+      aria-selected={selected}
+      onClick={() => onSelect(game.gameDir)}
+    >
+      <span className="name">{game.name}</span>
+      <span>{game.is32Bit ? "32비트" : "64비트"}</span>
+      <span>{loaderText(game)}</span>
+      <span className={statusInfo.tone}>{statusInfo.text}</span>
+    </button>
+  );
+});
 
 export default function App() {
   const [path, setPath] = useState("");
   const [only32Bit, setOnly32Bit] = useState(true);
+  const [searchQuery, setSearchQuery] = useState("");
+  const deferredSearchQuery = useDeferredValue(searchQuery);
   const [reports, setReports] = useState<GameReport[]>([]);
   const [selectedDir, setSelectedDir] = useState<string | null>(null);
   const [busy, setBusy] = useState<"scan" | "modify" | null>(null);
@@ -124,9 +152,41 @@ export default function App() {
   const show = (command: "open_folder" | "open_log", game: GameReport) =>
     invoke(command, { gameDir: game.gameDir }).catch((error) => setMessage(messageOf(error)));
 
-  const visible = reports.filter((game) => game.is32Bit || !only32Bit);
-  const selected = visible.find((game) => game.gameDir === selectedDir) ?? visible[0];
-  const patchable = reports.filter((game) => game.canPatch);
+  const handleSelectGame = useCallback((gameDir: string) => {
+    setSelectedDir(gameDir);
+  }, []);
+
+  const indexedReports = useMemo(
+    () =>
+      reports.map((game) => ({
+        game,
+        searchKey: normalizeSearch(`${game.name}\n${game.gameDir}`),
+      })),
+    [reports]
+  );
+
+  const count32Bit = useMemo(
+    () => reports.reduce((acc, game) => (game.is32Bit ? acc + 1 : acc), 0),
+    [reports]
+  );
+
+  const patchable = useMemo(() => reports.filter((game) => game.canPatch), [reports]);
+
+  const visible = useMemo(() => {
+    const q = normalizeSearch(deferredSearchQuery.trim());
+    return indexedReports
+      .filter(({ game, searchKey }) => {
+        if (only32Bit && !game.is32Bit) return false;
+        if (q && !searchKey.includes(q)) return false;
+        return true;
+      })
+      .map(({ game }) => game);
+  }, [indexedReports, only32Bit, deferredSearchQuery]);
+
+  const selected = useMemo(
+    () => visible.find((game) => game.gameDir === selectedDir) ?? visible[0],
+    [visible, selectedDir]
+  );
 
   return (
     <div className="app">
@@ -173,12 +233,38 @@ export default function App() {
           <input type="checkbox" checked={only32Bit} onChange={(event) => setOnly32Bit(event.target.checked)} />
           32비트 게임만 표시
         </label>
+        <div className="search-box">
+          <Search size={13} className="search-icon" aria-hidden="true" />
+          <input
+            type="text"
+            aria-label="게임 이름 또는 경로 검색"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key === "Escape" && searchQuery) {
+                event.preventDefault();
+                setSearchQuery("");
+              }
+            }}
+            placeholder="게임 이름/경로 검색 (Esc 지우기)"
+            spellCheck={false}
+          />
+          {searchQuery && (
+            <button
+              type="button"
+              className="search-clear"
+              aria-label="검색어 지우기"
+              onClick={() => setSearchQuery("")}
+            >
+              <X size={12} />
+            </button>
+          )}
+        </div>
         <div className="spacer">
           {busy && <progress max={progress?.total} value={progress?.done} aria-label="진행률" />}
         </div>
         <span className="summary">
-          IL2CPP {reports.length}개 중 32비트 {reports.filter((game) => game.is32Bit).length}개 · 패치 필요{" "}
-          {patchable.length}개
+          IL2CPP {reports.length}개 중 32비트 {count32Bit}개 · 패치 필요 {patchable.length}개
         </span>
         <button
           type="button"
@@ -193,19 +279,12 @@ export default function App() {
 
       <div className="games" role="listbox" aria-label="게임 목록">
         {visible.map((game) => (
-          <button
-            type="button"
-            role="option"
+          <GameRow
             key={game.gameDir}
-            className="game"
-            aria-selected={game === selected}
-            onClick={() => setSelectedDir(game.gameDir)}
-          >
-            <span className="name">{game.name}</span>
-            <span>{game.is32Bit ? "32비트" : "64비트"}</span>
-            <span>{loaderText(game)}</span>
-            <span className={STATUS[game.status].tone}>{STATUS[game.status].text}</span>
-          </button>
+            game={game}
+            selected={game === selected}
+            onSelect={handleSelectGame}
+          />
         ))}
         {visible.length === 0 && !busy && <p className="empty">표시할 게임이 없습니다.</p>}
       </div>

@@ -1,6 +1,6 @@
 # interop-tool-app-rs — 작업자 진입점 (AGENTS.md)
 
-> 최종 갱신: 2026-12-26 (v1.0.0, 안전성 감사 보강). 32비트 IL2CPP 게임에서 MelonLoader의 어셈블리 생성이 `OverflowException`으로 멈추는 문제를 탐지·패치·롤백하는 오프라인 앱. `H:\source\repos\interop-tool-app`(.NET / Avalonia)의 **Tauri v2 + Rust + React** 이식판이다.
+> 최종 갱신: 2026-12-31 (v1.0.0, UI·IPC 응답성 최적화). 32비트 IL2CPP 게임에서 MelonLoader의 어셈블리 생성이 `OverflowException`으로 멈추는 문제를 탐지·패치·롤백하는 오프라인 앱. `H:\source\repos\interop-tool-app`(.NET / Avalonia)의 **Tauri v2 + Rust + React** 이식판이다.
 > **원인 분석, 패치가 안전한 이유, 게임별 실측, 헷갈리기 쉬운 것은 원본의 [AGENTS.md](https://github.com/magjangin/interop-tool-app/blob/main/AGENTS.md)(로컬 `H:\source\repos\interop-tool-app`)에 있다.** 여기에는 이 판에만 해당하는 내용을 적는다.
 
 ## .NET판과 맞춰야 하는 것
@@ -54,3 +54,8 @@ npx tauri build --no-bundle
 ## Git 원격
 
 - 원격은 `origin`(GitHub 공개 레포, `main`의 기본 푸시 대상)과 `local`(`H:/local-repos/interop-tool-app-rs.git` 백업)이다. 커밋한 뒤 둘 다 푸시한다: `git push` 와 `git push local main`.
+
+## 성능 · 응답성 (2026-12-31)
+
+- `open_folder`, `open_log`를 `#[tauri::command(async)]`로 전환해 창 스레드 블로킹을 제거했다.
+- `src/App.tsx`: 게임 이름/경로 검색창(`.normalize("NFC")` + `useDeferredValue`, `Escape` 지우기)을 추가하고, 목록 행 `GameRow`를 `memo`로 분리해 대량 표시/연속 패치/롤백 시 전체 목록 재렌더를 줄였다.
