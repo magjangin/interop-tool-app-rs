@@ -44,6 +44,8 @@ cargo clippy --manifest-path src-tauri/Cargo.toml --all-targets
 npx tauri build --no-bundle
 ```
 
+- **`cargo build --release`로 실행 파일을 만들지 말 것.** 화면 파일이 빠져, 켜면 "localhost 연결을 거부했습니다"만 나온다(2026-12-31에 만든 것이 그랬다). `src/main.rs`가 컴파일 단계에서 막는다. 만든 뒤에는 창 제목만 보지 말고 목록이 뜨는지까지 볼 것.
+
 - 실행 파일: `src-tauri\target\release\interop-tool-app-rs.exe`(파일 하나로 실행된다)
 - `cargo test`는 `dist\`가 있어야 컴파일되므로 `npm run build`를 먼저 한다.
 - 실제 라이브러리 대조: `cargo test --manifest-path src-tauri/Cargo.toml real_library -- --ignored --nocapture`
